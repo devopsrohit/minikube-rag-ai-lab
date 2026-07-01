@@ -1,0 +1,35 @@
+Minikube RAG AI Lab
+
+Project Overview:
+This project demonstrates a local Retrieval-Augmented Generation chatbot running on Kubernetes.
+
+Main Components:
+- Minikube runs the local Kubernetes cluster.
+- Ollama serves local AI models.
+- qwen2.5:0.5b is used as the chat model.
+- nomic-embed-text is used as the embedding model.
+- ChromaDB stores document embeddings.
+- FastAPI exposes the browser UI and backend API.
+- LangChain connects the chat model, embedding model, retriever, and prompt.
+
+RAG Flow:
+1. A user uploads a text file from the browser.
+2. FastAPI receives the file.
+3. LangChain splits the file into smaller chunks.
+4. Ollama creates embeddings using nomic-embed-text.
+5. ChromaDB stores the chunks and embeddings.
+6. The user asks a question in RAG mode.
+7. LangChain searches ChromaDB for relevant chunks.
+8. The retrieved chunks are passed to qwen2.5:0.5b as context.
+9. The model answers using only the retrieved context.
+
+Testing Instructions:
+Ask: What is the purpose of this project?
+Ask: Which model is used for chat?
+Ask: Which model is used for embeddings?
+Ask: What is the RAG flow?
+Ask: Which database stores embeddings?
+
+Important Note:
+Normal chat mode answers directly from the model.
+RAG mode answers from uploaded information.

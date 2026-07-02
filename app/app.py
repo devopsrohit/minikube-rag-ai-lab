@@ -1,3 +1,61 @@
+from fastapi import FastAPI, UploadFile, File
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+from langchain_ollama import ChatOllama, OllamaEmbeddings
+from langchain_chroma import Chroma
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_core.documents import Document
+from langchain_core.prompts import ChatPromptTemplate
+import os
+import uuid
+
+
+OLLAMA_BASE_URL = os.getenv(
+    "OLLAMA_BASE_URL",
+    "http://ollama.ai-lab.svc.cluster.local:11434"
+)
+
+CHROMA_DIR = os.getenv("CHROMA_DIR", "/app/chroma_db")
+CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:0.5b")
+EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
+
+app = FastAPI(
+    title="Minikube RAG AI Lab",
+    description="Local RAG chatbot using Minikube, Ollama, LangChain, FastAPI, and ChromaDB",
+    version="1.0.0",
+)
+
+llm = ChatOllama(
+    model=CHAT_MODEL,
+    base_url=OLLAMA_BASE_URL,
+    temperature=0.2,
+)
+
+embeddings = OllamaEmbeddings(
+    model=EMBED_MODEL,
+    base_url=OLLAMA_BASE_URL,
+)
+
+vectorstore = Chroma(
+    collection_name="ai_lab_docs",
+    embedding_function=embeddings,
+    persist_directory=CHROMA_DIR,
+)
+
+splitter = RecursiveCharacterTextSplitter(
+    chunk_size=800,
+    chunk_overlap=120,
+)
+
+
+class ChatRequest(BaseModel):
+    message: str
+
+
+class RagRequest(BaseModel):
+    question: str
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return """
@@ -389,7 +447,7 @@ def home():
             <h1>AI Lab</h1>
             <p>
                 A local Kubernetes RAG chatbot running with Minikube,
-                Ollama, LangChain, FastAPI, and Chroma.
+                Ollama, LangChain, FastAPI, and ChromaDB.
             </p>
 
             <div>
@@ -412,7 +470,7 @@ def home():
 
             <p>
                 <b>How to test</b><br>
-                First upload a .txt file, then ask a question using RAG mode.
+                First upload a .txt or .md file, then ask a question using RAG mode.
             </p>
         </aside>
 
@@ -434,7 +492,7 @@ def home():
                         <p class="hint">
                             Upload a text file containing latest information.
                             The app will split it into chunks, create embeddings,
-                            and store it in Chroma.
+                            and store it in ChromaDB.
                         </p>
 
                         <div class="field">
@@ -461,6 +519,9 @@ def home():
                         <button class="test-button" onclick="fillPrompt('Which model is used for chat?')">
                             Chat model
                         </button>
+                        <button class="test-button" onclick="fillPrompt('Which model is used for embeddings?')">
+                            Embedding model
+                        </button>
                         <button class="test-button" onclick="fillPrompt('Which vector database is used?')">
                             Vector DB
                         </button>
@@ -485,7 +546,9 @@ def home():
                     <div class="chat-header">
                         <div>
                             <h3>Chat</h3>
-                            <div class="chat-mode">Choose RAG for uploaded knowledge, or Normal Chat for general model response.</div>
+                            <div class="chat-mode">
+                                Choose RAG for uploaded knowledge, or Normal Chat for general model response.
+                            </div>
                         </div>
 
                         <select id="mode" style="max-width: 170px;">
@@ -710,3 +773,128 @@ def home():
 </body>
 </html>
 """
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "running",
+        "chat_model": CHAT_MODEL,
+        "embedding_model": EMBED_MODEL,
+        "ollama_base_url": OLLAMA_BASE_URL,
+        "chroma_dir": CHROMA_DIR,
+    }
+
+
+@app.post("/chat")
+def chat(req: ChatRequest):
+    response = llm.invoke(req.message)
+    return {
+        "question": req.message,
+        "answer": response.content,
+    }
+
+
+@app.post("/ingest")
+async def ingest(file: UploadFile = File(...)):
+    filename = file.filename or "uploaded-file"
+
+    if not filename.endswith((".txt", ".md")):
+        return {
+            "filename": filename,
+            "chunks_added": 0,
+            "message": "Only .txt and .md files are supported in this lab version.",
+        }
+
+    raw_bytes = await file.read()
+    text = raw_bytes.decode("utf-8", errors="ignore").strip()
+
+    if not text:
+        return {
+            "filename": filename,
+            "chunks_added": 0,
+            "message": "Uploaded file is empty.",
+        }
+
+    docs = [
+        Document(
+            page_content=text,
+            metadata={
+                "source": filename,
+                "doc_id": str(uuid.uuid4()),
+            },
+        )
+    ]
+
+    chunks = splitter.split_documents(docs)
+    vectorstore.add_documents(chunks)
+
+    return {
+        "filename": filename,
+        "chunks_added": len(chunks),
+        "message": "File indexed successfully.",
+    }
+
+
+@app.post("/rag")
+def rag(req: RagRequest):
+    retriever = vectorstore.as_retriever(
+        search_kwargs={
+            "k": 4,
+        }
+    )
+
+    docs = retriever.invoke(req.question)
+
+    if not docs:
+        return {
+            "question": req.question,
+            "answer": "I do not know from the uploaded information.",
+            "sources": [],
+        }
+
+    context = "\n\n".join(
+        [
+            f"Source: {doc.metadata.get('source', 'unknown')}\n{doc.page_content}"
+            for doc in docs
+        ]
+    )
+
+    prompt = ChatPromptTemplate.from_template(
+        """
+You are a helpful AI assistant.
+
+Answer the question using only the context below.
+If the context does not contain the answer, say:
+"I do not know from the uploaded information."
+
+Keep the answer clear, concise, and well formatted.
+
+Context:
+{context}
+
+Question:
+{question}
+"""
+    )
+
+    chain = prompt | llm
+    response = chain.invoke(
+        {
+            "context": context,
+            "question": req.question,
+        }
+    )
+
+    sources = list(
+        {
+            doc.metadata.get("source", "unknown")
+            for doc in docs
+        }
+    )
+
+    return {
+        "question": req.question,
+        "answer": response.content,
+        "sources": sources,
+    }
